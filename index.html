@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MINIMA 实时价格监控 | 智能轮询系统</title>
+    <!-- 引入 Tailwind CSS 进行快速样式开发 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Lucide 图标库 -->
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        body {
+            background-color: #0f172a; /* Slate 900 */
+            color: #f8fafc; /* Slate 50 */
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+            margin: 0;
+            overflow-x: hidden;
+        }
+        
+        /* 玻璃拟态卡片效果 */
+        .glass-card {
+            background: rgba(30, 41, 59, 0.75);
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.5);
+        }
+
+        /* 呼吸灯动画 */
+        @keyframes pulse-ring {
+            0% { transform: scale(0.8); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.7); }
+            70% { transform: scale(1); box-shadow: 0 0 0 8px rgba(34, 197, 94, 0); }
+            100% { transform: scale(0.8); box-shadow: 0 0 0 0 rgba(34, 197, 94, 0); }
+        }
+
+        /* 状态指示圆点 */
+        .status-dot {
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            display: inline-block;
+        }
+        .status-success {
+            background-color: #22c55e;
+            animation: pulse-ring 2s infinite;
+        }
+        .status-error {
+            background-color: #ef4444;
+        }
+        .status-fetching {
+            background-color: #eab308;
+            animation: pulse 1s infinite;
+        }
+        
+        /* 价格数字的平滑过渡效果与涨跌颜色 */
+        .price-text {
+            transition: all 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        .price-up { 
+            color: #22c55e !important; 
+            text-shadow: 0 0 15px rgba(34, 197, 94, 0.4);
+            transform: translateY(-2px);
+        }
+        .price-down { 
+            color: #ef4444 !important; 
+            text-shadow: 0 0 15px rgba(239, 68, 68, 0.4);
+            transform: translateY(2px);
+        }
+    </style>
+</head>
+<body class="min-h-screen flex items-center justify-center p-4">
+
+    <!-- 动态背景光晕 -->
+    <div class="fixed top-1/4 left-1/4 w-96 h-96 bg-blue-600 rounded-full mix-blend-multiply filter blur-[128px] opacity-20 animate-pulse pointer-events-none"></div>
+    <div class="fixed bottom-1/4 right-1/4 w-96 h-96 bg-purple-600 rounded-full mix-blend-multiply filter blur-[128px] opacity-20 animate-pulse pointer-events-none delay-1000"></div>
+
+    <div class="glass-card rounded-2xl w-full max-w-sm relative overflow-hidden flex flex-col z-10">
+        
+        <div class="p-8 pb-6 flex flex-col items-center">
+            <!-- 头部：Logo与名称 -->
+            <div class="flex items-center space-x-3 mb-8 w-full justify-center">
+                <div class="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center border border-slate-700 shadow-inner overflow-hidden relative">
+                    <!-- MINIMA 官方 Logo (带错误降级机制) -->
+                    <img src="b0f0ac25ea32cb33d628fef987830046.jpg" alt="MINIMA Logo" class="w-full h-full object-cover z-10 bg-slate-800" onerror="this.style.display='none'; this.nextElementSibling.style.display='block';">
+                    <!-- 备用图标 (当本地图片找不到时自动显示) -->
+                    <svg style="display: none;" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-blue-400 absolute">
+                        <path d="M4 20V4l8 8 8-8v16"></path>
+                    </svg>
+                </div>
+                <div>
+                    <h1 class="text-2xl font-bold tracking-widest text-white">MINIMA</h1>
+                    <p class="text-slate-400 text-xs uppercase tracking-wider">实时行情网络</p>
+                </div>
+            </div>
+
+            <!-- 核心：价格展示区 -->
+            <div class="my-4 text-center w-full">
+                <p class="text-slate-500 text-sm mb-2 font-medium">当前价格 (USD)</p>
+                <div class="flex items-baseline justify-center space-x-1">
+                    <span class="text-2xl text-slate-400 font-light">$</span>
+                    <span id="price-display" class="text-5xl font-extrabold tracking-tighter text-white price-text">-.----</span>
+                </div>
+                
+                <!-- 涨跌幅指示器 -->
+                <div id="price-change" class="mt-3 text-sm font-medium h-6 flex items-center justify-center">
+                    <span class="text-slate-500 flex items-center">
+                        <i data-lucide="loader" class="w-4 h-4 mr-1 animate-spin"></i> 初始化中...
+                    </span>
+                </div>
+            </div>
+
+            <!-- 信息面板：数据源与状态 -->
+            <div class="w-full bg-slate-900/60 rounded-xl p-4 mt-6 border border-slate-700/50 shadow-inner">
+                <div class="flex justify-between items-center mb-3">
+                    <span class="text-slate-400 text-xs uppercase tracking-wider">活跃数据源</span>
+                    <span id="source-display" class="text-sm font-semibold text-blue-400">等待分配...</span>
+                </div>
+                <div class="flex justify-between items-center mb-3">
+                    <span class="text-slate-400 text-xs uppercase tracking-wider">最后更新</span>
+                    <span id="time-display" class="text-sm font-mono text-slate-300">--:--:--</span>
+                </div>
+                <div class="flex justify-between items-center">
+                    <span class="text-slate-400 text-xs uppercase tracking-wider">网络状态</span>
+                    <div class="flex items-center space-x-2 bg-slate-800 px-2 py-1 rounded-full border border-slate-700">
+                        <div id="status-dot" class="status-dot status-fetching"></div>
+                        <span id="status-text" class="text-xs font-medium text-yellow-500">正在连接</span>
+                    </div>
+                </div>
+            </div>
+            
+            <!-- 手动刷新按钮 -->
+            <button id="refresh-btn" class="mt-6 w-full py-3 px-4 bg-blue-600/20 hover:bg-blue-600/40 border border-blue-500/30 text-blue-300 hover:text-white rounded-xl font-medium transition-all duration-300 flex items-center justify-center space-x-2 group focus:outline-none focus:ring-2 focus:ring-blue-500/50">
+                <i data-lucide="refresh-cw" class="w-4 h-4 group-hover:rotate-180 transition-transform duration-500"></i>
+                <span>强制刷新数据</span>
+            </button>
+        </div>
+
+        <!-- 底部进度条 (15秒倒计时) -->
+        <div class="h-1 w-full bg-slate-800 absolute bottom-0 left-0">
+            <div id="timer-bar" class="h-full bg-blue-500 w-full" style="transition: width 1s linear;"></div>
+        </div>
+    </div>
+
+    <script>
+        // ==========================================
+        // 配置区域
+        // ==========================================
+        const REFRESH_RATE_MS = 15000; // 自动刷新间隔 (15秒)
+        let updateInterval;
+        let timerInterval;
+        let timeLeft = 15;
+        let isFetching = false;
+        let lastPrice = null;
+
+        /**
+         * 多源 API 配置阵列 (按优先级排序)
+         * 机制：如果前面的 API 报错、限流或跨域拦截，自动尝试下一个
+         */
+        const apiSources = [
+            {
+                name: "CoinGecko",
+                fetch: async () => {
+                    const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=minima&vs_currencies=usd", { cache: 'no-store' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    if (!data?.minima?.usd) throw new Error("Invalid Format");
+                    return parseFloat(data.minima.usd);
+                }
+            },
+            {
+                name: "CryptoCompare",
+                fetch: async () => {
+                    const res = await fetch("https://min-api.cryptocompare.com/data/price?fsym=MINIMA&tsyms=USD", { cache: 'no-store' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    if (!data?.USD) throw new Error("Invalid Format");
+                    return parseFloat(data.USD);
+                }
+            },
+            {
+                name: "CoinPaprika",
+                fetch: async () => {
+                    const res = await fetch("https://api.coinpaprika.com/v1/tickers/minima-minima", { cache: 'no-store' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    if (!data?.quotes?.USD?.price) throw new Error("Invalid Format");
+                    return parseFloat(data.quotes.USD.price);
+                }
+            },
+            {
+                name: "MEXC Exchange",
+                fetch: async () => {
+                    // 使用 AllOrigins 免费 CORS 代理访问交易所 API，加入时间戳防止缓存
+                    const targetUrl = encodeURIComponent(`https://api.mexc.com/api/v3/ticker/price?symbol=MINIMAUSDT&t=${Date.now()}`);
+                    const res = await fetch(`https://api.allorigins.win/raw?url=${targetUrl}`, { cache: 'no-store' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    if (!data?.price) throw new Error("Invalid Format");
+                    return parseFloat(data.price);
+                }
+            },
+            {
+                name: "Gate.io Exchange",
+                fetch: async () => {
+                    const targetUrl = encodeURIComponent(`https://api.gateio.ws/api/v4/spot/tickers?currency_pair=MINIMA_USDT&t=${Date.now()}`);
+                    const res = await fetch(`https://api.allorigins.win/raw?url=${targetUrl}`, { cache: 'no-store' });
+                    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                    const data = await res.json();
+                    if (!data[0]?.last) throw new Error("Invalid Format");
+                    return parseFloat(data[0].last);
+                }
+            }
+        ];
+
+        // ==========================================
+        // UI 更新与辅助函数
+        // ==========================================
+
+        // 格式化价格，确保小数位统一
+        function formatPrice(price) {
+            if (price < 0.001) return price.toFixed(6);
+            if (price < 1) return price.toFixed(4);
+            return price.toFixed(3);
+        }
+
+        // 更新网络状态指示器
+        function setStatus(state, message) {
+            const dot = document.getElementById('status-dot');
+            const txt = document.getElementById('status-text');
+            
+            dot.className = 'status-dot'; // 重置类名
+            
+            if (state === 'fetching') {
+                dot.classList.add('status-fetching');
+                txt.className = 'text-xs font-medium text-yellow-500';
+            } else if (state === 'success') {
+                dot.classList.add('status-success');
+                txt.className = 'text-xs font-medium text-green-500';
+            } else if (state === 'error') {
+                dot.classList.add('status-error');
+                txt.className = 'text-xs font-medium text-red-500';
+            }
+            txt.textContent = message;
+        }
+
+        // 更新主 UI (价格、时间、来源等)
+        function updateUI(price, sourceName) {
+            const priceDisplay = document.getElementById('price-display');
+            const sourceDisplay = document.getElementById('source-display');
+            const timeDisplay = document.getElementById('time-display');
+            const changeDisplay = document.getElementById('price-change');
+
+            const formattedPrice = formatPrice(price);
+            priceDisplay.textContent = formattedPrice;
+            sourceDisplay.textContent = sourceName;
+            
+            const now = new Date();
+            timeDisplay.textContent = now.toLocaleTimeString('zh-CN', { hour12: false });
+
+            // 价格动画逻辑：对比上一次价格
+            if (lastPrice !== null && lastPrice !== price) {
+                if (price > lastPrice) {
+                    priceDisplay.classList.remove('price-down');
+                    priceDisplay.classList.add('price-up');
+                    changeDisplay.innerHTML = `<span class="text-green-500 flex items-center"><i data-lucide="trending-up" class="w-4 h-4 mr-1"></i>上涨 (${formatPrice(price - lastPrice)})</span>`;
+                    setTimeout(() => priceDisplay.classList.remove('price-up'), 2000);
+                } else {
+                    priceDisplay.classList.remove('price-up');
+                    priceDisplay.classList.add('price-down');
+                    changeDisplay.innerHTML = `<span class="text-red-500 flex items-center"><i data-lucide="trending-down" class="w-4 h-4 mr-1"></i>下跌 (${formatPrice(lastPrice - price)})</span>`;
+                    setTimeout(() => priceDisplay.classList.remove('price-down'), 2000);
+                }
+            } else if (lastPrice === price) {
+                changeDisplay.innerHTML = `<span class="text-slate-400 flex items-center"><i data-lucide="minus" class="w-4 h-4 mr-1"></i>横盘稳定</span>`;
+            } else {
+                changeDisplay.innerHTML = `<span class="text-blue-400 flex items-center"><i data-lucide="check-circle" class="w-4 h-4 mr-1"></i>已连接</span>`;
+            }
+            
+            lucide.createIcons({ root: changeDisplay }); // 重新渲染动态注入的图标
+            lastPrice = price;
+        }
+
+        // 底部进度条计时器
+        function resetTimer() {
+            clearInterval(timerInterval);
+            timeLeft = REFRESH_RATE_MS / 1000;
+            const bar = document.getElementById('timer-bar');
+            
+            // 消除过渡以实现瞬间跳回 100%
+            bar.style.transition = 'none';
+            bar.style.width = '100%';
+            
+            // 强制触发重绘
+            void bar.offsetWidth; 
+            
+            // 恢复过渡并开始倒计时
+            bar.style.transition = 'width 1s linear';
+            
+            timerInterval = setInterval(() => {
+                timeLeft--;
+                bar.style.width = `${(timeLeft / (REFRESH_RATE_MS / 1000)) * 100}%`;
+                if (timeLeft <= 0) {
+                    timeLeft = REFRESH_RATE_MS / 1000;
+                }
+            }, 1000);
+        }
+
+        // ==========================================
+        // 核心：智能轮询获取逻辑
+        // ==========================================
+        async function fetchPrice() {
+            if (isFetching) return;
+            isFetching = true;
+            
+            const btnIcon = document.querySelector('#refresh-btn svg') || document.querySelector('#refresh-btn i');
+            if (btnIcon) btnIcon.classList.add('animate-spin');
+            setStatus('fetching', '正在轮询节点...');
+            
+            let success = false;
+            
+            // 顺序遍历所有 API 节点，一旦成功立即跳出循环
+            for (let i = 0; i < apiSources.length; i++) {
+                const api = apiSources[i];
+                try {
+                    const price = await api.fetch();
+                    if (price !== null && !isNaN(price)) {
+                        updateUI(price, api.name);
+                        setStatus('success', '节点正常');
+                        success = true;
+                        break; // 成功获取，退出轮询链
+                    }
+                } catch (error) {
+                    console.warn(`[API Fallback] ${api.name} 节点失败:`, error.message);
+                    // 自动进入下一次循环尝试备用节点
+                }
+            }
+            
+            // 如果所有节点均失败
+            if (!success) {
+                setStatus('error', '全部节点超时或受限');
+                document.getElementById('source-display').textContent = '无可用数据源';
+                
+                const changeDisplay = document.getElementById('price-change');
+                changeDisplay.innerHTML = `<span class="text-red-500 flex items-center"><i data-lucide="alert-triangle" class="w-4 h-4 mr-1"></i>获取失败</span>`;
+                lucide.createIcons({ root: changeDisplay });
+            }
+            
+            if (btnIcon) btnIcon.classList.remove('animate-spin');
+            resetTimer(); // 重置进度条
+            isFetching = false;
+        }
+
+        // 初始化启动系统
+        function startSystem() {
+            fetchPrice();
+            updateInterval = setInterval(fetchPrice, REFRESH_RATE_MS);
+        }
+
+        // ==========================================
+        // 事件监听
+        // ==========================================
+        document.addEventListener('DOMContentLoaded', () => {
+            lucide.createIcons();
+            startSystem();
+        });
+
+        document.getElementById('refresh-btn').addEventListener('click', () => {
+            clearInterval(updateInterval);
+            fetchPrice().then(() => {
+                // 重新启动自动轮询
+                updateInterval = setInterval(fetchPrice, REFRESH_RATE_MS);
+            });
+        });
+
+    </script>
+</body>
+</html>
